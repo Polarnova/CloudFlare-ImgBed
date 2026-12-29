@@ -32,6 +32,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check breaking update policy
         id: breaking_guard
@@ -66,7 +67,16 @@ jobs:
             exit 1
           fi
 
-          git push origin HEAD:main
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push upstream changes
+        id: publish
+        if: steps.sync.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+        run: |
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:main
+          echo "manual_deploy=${{ secrets.UPSTREAM_SYNC_TOKEN == '' }}" >> "$GITHUB_OUTPUT"
           echo "updated=true" >> "$GITHUB_OUTPUT"
 
       - name: Complete breaking update notices
@@ -77,7 +87,7 @@ jobs:
 
       # GITHUB_TOKEN 推送不会触发 push 工作流。只在 main 实际更新后部署已配置的平台。
       - name: Trigger configured deployments
-        if: steps.sync.outputs.updated == 'true'
+        if: steps.publish.outputs.updated == 'true' && steps.publish.outputs.manual_deploy == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_WORKER: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
@@ -94,19 +104,6 @@ jobs:
           exit "$status"
 
       - name: Sync failure guidance
-        if: failure() && steps.sync.outcome == 'failure'
+        if: failure() && (steps.sync.outcome == 'failure' || steps.publish.outcome == 'failure')
         run: |
-          {
-            echo "## ⚠️ 上游同步未完成 / Upstream synchronization did not complete"
-            echo
-            echo "上游同步步骤未能完成。若上游近期修改了 workflow 文件，GitHub 可能会暂停包含 workflow 变更的自动同步；也可能是当前 Fork 的 Actions 权限或同步权限发生了变化。"
-            echo
-            echo "The upstream synchronization step could not be completed. If the upstream workflow files changed recently, GitHub may pause automatic synchronization that includes workflow changes. The issue may also be related to Actions or synchronization permissions in this fork."
-            echo
-            echo "建议先在 GitHub 页面手动执行一次 **Sync fork**，确认 Actions 具有读写权限后，再重新运行本工作流。"
-            echo
-            echo "Please manually use **Sync fork** on GitHub, confirm that Actions has read and write permissions, and then rerun this workflow."
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "[Error] 上游同步未能完成。若上游近期修改了 workflow 文件，请先在 GitHub 页面手动执行一次 Sync Fork，然后重新运行本工作流。"
-          echo "[Error] The upstream sync could not be completed. If the upstream workflow files changed recently, manually run Sync Fork on GitHub and then rerun this workflow."
-          exit 1
+          echo '合并冲突请检查 Git 日志。若推送因 workflows 权限被拒，请在 Actions Secrets 配置或更新 UPSTREAM_SYNC_TOKEN，限定本仓库并授予 Contents 和 Workflows 读写权限。' >> "$GITHUB_STEP_SUMMARY"
